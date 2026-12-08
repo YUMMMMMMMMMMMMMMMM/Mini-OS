@@ -14,6 +14,9 @@ const char *proc_state_name(proc_state_t state) {
 }
 
 static pcb_t *find_pcb(scheduler_t *s, int pid) {
+    if (!s || pid <= 0) {
+        return NULL;
+    }
     for (int i = 0; i < MAX_PROCS; i++) {
         if (s->table[i].in_use && s->table[i].pid == pid) {
             return &s->table[i];
@@ -23,6 +26,9 @@ static pcb_t *find_pcb(scheduler_t *s, int pid) {
 }
 
 static const pcb_t *find_pcb_const(const scheduler_t *s, int pid) {
+    if (!s || pid <= 0) {
+        return NULL;
+    }
     for (int i = 0; i < MAX_PROCS; i++) {
         if (s->table[i].in_use && s->table[i].pid == pid) {
             return &s->table[i];
@@ -32,13 +38,23 @@ static const pcb_t *find_pcb_const(const scheduler_t *s, int pid) {
 }
 
 void sched_init(scheduler_t *s) {
+    if (!s) {
+        return;
+    }
     memset(s, 0, sizeof(*s));
     s->next_pid = 1;
     s->current_tick = 0;
     s->paused = false;
     s->rr_cursor = 0;
+    s->on_exit_cleanup = NULL;
     for (int c = 0; c < NUM_CPUS; c++) {
         s->running_pid[c] = -1;
+    }
+}
+
+void sched_set_cleanup_cb(scheduler_t *s, sched_cleanup_fn cb) {
+    if (s) {
+        s->on_exit_cleanup = cb;
     }
 }
 
@@ -87,9 +103,14 @@ bool sched_kill(scheduler_t *s, int pid) {
         }
     }
 
+    if (s->on_exit_cleanup) {
+        s->on_exit_cleanup(pid);
+    }
+
     p->state = PROC_EXIT;
     p->assigned_cpu = -1;
     p->kmem_blocks = 0;
+    p->mailbox_depth = 0;
     snprintf(p->wait_reason, WAIT_REASON_LEN, "KILLED");
     return true;
 }
@@ -115,7 +136,7 @@ bool sched_set_blocked(scheduler_t *s, int pid, const char *reason) {
 
 bool sched_set_ready(scheduler_t *s, int pid) {
     pcb_t *p = find_pcb(s, pid);
-    if (!p || p->state == PROC_EXIT) {
+    if (!p || p->state == PROC_EXIT || p->state == PROC_RUNNING) {
         return false;
     }
 
@@ -123,6 +144,29 @@ bool sched_set_ready(scheduler_t *s, int pid) {
     p->assigned_cpu = -1;
     snprintf(p->wait_reason, WAIT_REASON_LEN, "NONE");
     return true;
+}
+
+bool sched_adjust_kmem_blocks(scheduler_t *s, int pid, int delta) {
+    pcb_t *p = find_pcb(s, pid);
+    if (!p || p->state == PROC_EXIT) {
+        return false;
+    }
+    int updated = p->kmem_blocks + delta;
+    p->kmem_blocks = (updated > 0) ? updated : 0;
+    return true;
+}
+
+bool sched_set_mailbox_depth(scheduler_t *s, int pid, int depth) {
+    pcb_t *p = find_pcb(s, pid);
+    if (!p || p->state == PROC_EXIT) {
+        return false;
+    }
+    p->mailbox_depth = (depth > 0) ? depth : 0;
+    return true;
+}
+
+const pcb_t *sched_get_pcb(const scheduler_t *s, int pid) {
+    return find_pcb_const(s, pid);
 }
 
 static int pick_next_ready_index(scheduler_t *s) {
