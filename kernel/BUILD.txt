@@ -1,0 +1,2 @@
+Build: gcc -std=c11 -Wall -DMM_INTEGRATED *.c -o visionos
+Two CPUs: add -DNUM_CPUS=2
